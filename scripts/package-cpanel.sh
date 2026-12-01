@@ -21,7 +21,7 @@ cat > "$OUT/README.txt" <<'TXT'
 Trifold Global - cPanel package
 Application startup file: server.js
 Set DATABASE_URL, DIRECT_URL and NODE_ENV=production in the Node.js app's environment variables.
-Full instructions: DEPLOY-CPANEL.md (and DEPLOY-AUTO-UPDATES.md) in the GitHub repository.
+Full instructions: DEPLOY-CPANEL.md in the GitHub repository.
 TXT
 
 (cd dist && zip -qr trifold-cpanel.zip trifold-cpanel)
