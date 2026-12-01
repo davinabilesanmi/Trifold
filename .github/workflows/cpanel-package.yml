@@ -1,11 +1,18 @@
 # Tests the app and builds the zip to upload to cPanel.
 # Download it from the run's "Artifacts" section.
+# If the FTP secrets are set (see DEPLOY-AUTO-UPDATES.md), it also uploads the new
+# version to cPanel and restarts the app. Without them, that part is skipped.
 name: Build cPanel package
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+# Never run two uploads to the server at once; a newer one waits for the older.
+concurrency:
+  group: cpanel-deploy
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -24,8 +31,11 @@ jobs:
       DATABASE_URL: postgresql://trifold:trifold@localhost:5432/trifold_test
       DIRECT_URL: postgresql://trifold:trifold@localhost:5432/trifold_test
       TEST_DATABASE_URL: postgresql://trifold:trifold@localhost:5432/trifold_test
+      FTP_SERVER: ${{ secrets.FTP_SERVER }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,3 +50,53 @@ jobs:
           name: trifold-cpanel
           path: dist/trifold-cpanel.zip
           retention-days: 30
+
+      # ---- Automatic update on cPanel (only on main, only when the secrets are set) ----
+      - name: Upload the new version to cPanel
+        if: github.ref == 'refs/heads/main' && env.FTP_SERVER != ''
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          local-dir: dist/trifold-cpanel/
+          server-dir: ./
+          # Only changed files are sent after the first upload. Settings files saved
+          # on the server and the restart file (sent last, below) are left alone.
+          exclude: |
+            **/.git*/**
+            .env
+            .env.*
+            tmp/**
+
+      - name: Prepare the restart signal
+        if: github.ref == 'refs/heads/main' && env.FTP_SERVER != ''
+        run: |
+          mkdir -p dist/restart
+          date -u +%Y-%m-%dT%H:%M:%SZ > dist/restart/restart.txt
+
+      - name: Send the restart signal
+        if: github.ref == 'refs/heads/main' && env.FTP_SERVER != ''
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          local-dir: dist/restart/
+          server-dir: ./tmp/
+          state-name: .restart-sync-state.json
+
+      - name: Say whether the database needs updating
+        if: github.ref == 'refs/heads/main' && env.FTP_SERVER != ''
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE" 2>/dev/null \
+             && git diff --quiet "$BEFORE" HEAD -- prisma/migrations; then
+            echo "Updated on cPanel. No database change in this update." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Updated on cPanel. The database may have changed." >> "$GITHUB_STEP_SUMMARY"
+            echo "Run \`node setup-database.js\` in the cPanel Terminal, then Restart the app. It's safe to run even if nothing changed." >> "$GITHUB_STEP_SUMMARY"
+          fi
